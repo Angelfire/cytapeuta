@@ -3,12 +3,21 @@
 // And added small changes to the styles of the stars
 
 document.addEventListener("DOMContentLoaded", function () {
-  const STAR_COLORS = ["#ffffff", "#ffe9c4", "#d4fbff"]; // White, light yellow and light blue
-  const STAR_MIN_SIZE = 1;
-  const STAR_MAX_SIZE = 5;
+  // Approximate blackbody colours by spectral class, weighted by how common
+  // they look to the naked eye (mostly white / pale yellow, few blue or orange)
+  const STAR_COLORS = [
+    ["#9bb0ff", 0.04], // O/B
+    ["#cad7ff", 0.14], // A
+    ["#f8f7ff", 0.3], // F
+    ["#fff4ea", 0.26], // G
+    ["#ffd2a1", 0.17], // K
+    ["#ffbd6f", 0.09], // M
+  ];
+  const STAR_MIN_SIZE = 0.35;
+  const STAR_MAX_SIZE = 1.9;
   const STAR_MIN_SCALE = 0.3;
   const OVERFLOW_THRESHOLD = 50;
-  const STAR_COUNT = Math.max(30, (window.innerWidth + window.innerHeight) / 18);
+  const STAR_COUNT = Math.max(60, (window.innerWidth * window.innerHeight) / 2600);
   const COMET_COUNT = 3;
 
   const canvas = document.querySelector("canvas");
@@ -26,6 +35,14 @@ document.addEventListener("DOMContentLoaded", function () {
   let planet = { x: 0, y: 0, radius: 0 };
   let velocity = { x: 0, y: 0, tx: 0, ty: 0, z: 0.0005 };
 
+  function pickStarColor() {
+    let r = Math.random();
+    for (const [color, weight] of STAR_COLORS) {
+      if ((r -= weight) <= 0) return color;
+    }
+    return STAR_COLORS[3][0];
+  }
+
   function init() {
     generate();
     generateComets();
@@ -38,13 +55,19 @@ document.addEventListener("DOMContentLoaded", function () {
   function generate() {
     stars = [];
     for (let i = 0; i < STAR_COUNT; i++) {
+      // Brightness follows a steep power law: most stars are faint points
+      const brightness = Math.pow(Math.random(), 3.5);
       stars.push({
         x: 0,
         y: 0,
         z: STAR_MIN_SCALE + Math.random() * (1 - STAR_MIN_SCALE),
-        size: STAR_MIN_SIZE + Math.random() * (STAR_MAX_SIZE - STAR_MIN_SIZE),
-        color: STAR_COLORS[Math.floor(Math.random() * STAR_COLORS.length)],
-        alpha: 0.45 + Math.random() * 0.45,
+        size: STAR_MIN_SIZE + brightness * (STAR_MAX_SIZE - STAR_MIN_SIZE),
+        color: pickStarColor(),
+        alpha: 0.35 + brightness * 0.65,
+        glow: brightness > 0.55,
+        twinkle: 0.1 + Math.random() * 0.3,
+        twinkleSpeed: 0.001 + Math.random() * 0.004,
+        phase: Math.random() * Math.PI * 2,
       });
     }
   }
@@ -299,30 +322,36 @@ document.addEventListener("DOMContentLoaded", function () {
     context.stroke();
   }
 
-  function renderStar(star) {
+  function renderStar(star, now) {
+    const twinkle = 1 - star.twinkle * (0.5 + 0.5 * Math.sin(now * star.twinkleSpeed + star.phase));
+    const radius = star.size * (0.6 + 0.4 * star.z);
+    const alpha = star.alpha * twinkle;
+
+    if (star.glow) {
+      const glowRadius = radius * 5;
+      const glow = context.createRadialGradient(star.x, star.y, 0, star.x, star.y, glowRadius);
+      glow.addColorStop(0, star.color);
+      glow.addColorStop(1, "rgba(0, 0, 0, 0)");
+      context.globalAlpha = alpha * 0.22;
+      context.fillStyle = glow;
+      context.beginPath();
+      context.arc(star.x, star.y, glowRadius, 0, Math.PI * 2);
+      context.fill();
+    }
+
+    context.globalAlpha = alpha;
+    context.fillStyle = star.color;
     context.beginPath();
-    context.lineCap = "round";
-    context.lineWidth = star.size * star.z * scale;
-    context.globalAlpha = star.alpha;
-    context.strokeStyle = star.color;
-
-    context.beginPath();
-    context.moveTo(star.x, star.y);
-
-    let tailX = velocity.x * 2,
-      tailY = velocity.y * 2;
-
-    if (Math.abs(tailX) < 0.1) tailX = 0.5;
-    if (Math.abs(tailY) < 0.1) tailY = 0.5;
-
-    context.lineTo(star.x + tailX, star.y + tailY);
-    context.stroke();
+    context.arc(star.x, star.y, radius, 0, Math.PI * 2);
+    context.fill();
   }
 
   function render() {
+    const now = performance.now();
     context.globalAlpha = 1;
 
-    stars.forEach(renderStar);
+    stars.forEach((star) => renderStar(star, now));
+    context.globalAlpha = 1;
     comets.forEach(renderComet);
     drawPlanet();
   }
