@@ -19,7 +19,6 @@ document.addEventListener("DOMContentLoaded", function () {
   const STAR_MIN_SCALE = 0.3;
   const OVERFLOW_THRESHOLD = 50;
   const STAR_COUNT = Math.max(60, (window.innerWidth * window.innerHeight) / 2600);
-  const COMET_COUNT = 3;
 
   const canvas = document.querySelector("canvas");
   if (!canvas) {
@@ -32,7 +31,6 @@ document.addEventListener("DOMContentLoaded", function () {
   let width;
   let height;
   let stars = [];
-  let comets = [];
   let cytapeuta = { x: 0, y: 0, radius: 0 };
   let velocity = { x: 0, y: 0, tx: 0, ty: 0, z: 0.0005 };
   const starRenderer = window.createStar();
@@ -49,7 +47,6 @@ document.addEventListener("DOMContentLoaded", function () {
 
   function init() {
     generate();
-    generateComets();
     resize();
     step();
 
@@ -76,56 +73,6 @@ document.addEventListener("DOMContentLoaded", function () {
         twinkleSpeed: 0.001 + Math.random() * 0.004,
         phase: Math.random() * Math.PI * 2,
       });
-    }
-  }
-
-  function createComet() {
-    const angle = (Math.random() * Math.PI * 2) - Math.PI;
-    const speed = 1.5 + Math.random() * 3.2;
-
-    return {
-      x: Math.random() * width,
-      y: Math.random() * height,
-      vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed,
-      length: 45 + Math.random() * 65,
-      alpha: 0.32 + Math.random() * 0.22,
-      thickness: 0.7 + Math.random() * 0.6,
-    };
-  }
-
-  function recycleComet(comet) {
-    const edge = Math.floor(Math.random() * 4);
-    const margin = 120;
-
-    if (edge === 0) {
-      comet.x = -margin;
-      comet.y = Math.random() * height;
-    } else if (edge === 1) {
-      comet.x = width + margin;
-      comet.y = Math.random() * height;
-    } else if (edge === 2) {
-      comet.x = Math.random() * width;
-      comet.y = -margin;
-    } else {
-      comet.x = Math.random() * width;
-      comet.y = height + margin;
-    }
-
-    const towardCenter = Math.atan2(height / 2 - comet.y, width / 2 - comet.x);
-    const direction = towardCenter + (Math.random() - 0.5) * 0.7;
-    const speed = 1.2 + Math.random() * 1.6;
-    comet.vx = Math.cos(direction) * speed;
-    comet.vy = Math.sin(direction) * speed;
-    comet.length = 45 + Math.random() * 65;
-    comet.alpha = 0.32 + Math.random() * 0.22;
-    comet.thickness = 0.7 + Math.random() * 0.6;
-  }
-
-  function generateComets() {
-    comets = [];
-    for (let i = 0; i < COMET_COUNT; i++) {
-      comets.push(createComet());
     }
   }
 
@@ -195,7 +142,6 @@ document.addEventListener("DOMContentLoaded", function () {
     cytapeuta.radius = Math.max(34, Math.min(width, height) * 0.065);
 
     stars.forEach(placeStar);
-    comets.forEach((comet) => recycleComet(comet));
   }
 
   function step() {
@@ -231,20 +177,6 @@ document.addEventListener("DOMContentLoaded", function () {
         recycleStar(star);
       }
     });
-
-    comets.forEach((comet) => {
-      comet.x += comet.vx + velocity.x * 0.18;
-      comet.y += comet.vy + velocity.y * 0.18;
-
-      if (
-        comet.x < -150 ||
-        comet.x > width + 150 ||
-        comet.y < -150 ||
-        comet.y > height + 150
-      ) {
-        recycleComet(comet);
-      }
-    });
   }
 
   function drawStar(now) {
@@ -268,25 +200,6 @@ document.addEventListener("DOMContentLoaded", function () {
     context.restore();
 
     starRenderer.drawGlare(context, cytapeuta.x, cytapeuta.y, cytapeuta.radius, t, fade);
-  }
-
-  function renderComet(comet) {
-    const speed = Math.hypot(comet.vx, comet.vy);
-    const tailX = comet.x - (comet.vx / speed) * comet.length;
-    const tailY = comet.y - (comet.vy / speed) * comet.length;
-    const trail = context.createLinearGradient(tailX, tailY, comet.x, comet.y);
-
-    trail.addColorStop(0, "rgba(210, 227, 244, 0)");
-    trail.addColorStop(0.7, `rgba(210, 227, 244, ${comet.alpha * 0.45})`);
-    trail.addColorStop(1, `rgba(255, 255, 255, ${comet.alpha})`);
-
-    context.beginPath();
-    context.moveTo(comet.x, comet.y);
-    context.lineTo(tailX, tailY);
-    context.strokeStyle = trail;
-    context.lineWidth = comet.thickness;
-    context.lineCap = "round";
-    context.stroke();
   }
 
   function renderStar(star, now) {
@@ -319,7 +232,6 @@ document.addEventListener("DOMContentLoaded", function () {
 
     stars.forEach((star) => renderStar(star, now));
     context.globalAlpha = 1;
-    comets.forEach(renderComet);
     drawStar(now);
   }
 
