@@ -16,6 +16,9 @@ document.addEventListener("DOMContentLoaded", function () {
   const STAR_MIN_SIZE = 0.35;
   const STAR_MAX_SIZE = 1.9;
   const STAR_FRAME_MS = 50;
+  // Everything in the scene moves slowly: 30 fps looks the same as 120 fps
+  // and keeps the browser from recompositing the whole screen every vsync
+  const FRAME_MS = 1000 / 30;
   const STAR_MIN_SCALE = 0.3;
   const OVERFLOW_THRESHOLD = 50;
   const STAR_COUNT = Math.max(60, (window.innerWidth * window.innerHeight) / 2600);
@@ -27,6 +30,15 @@ document.addEventListener("DOMContentLoaded", function () {
   }
   const context = canvas.getContext("2d");
 
+  // Static backdrop (Milky Way + nebulae) on its own layer behind the animated canvas,
+  // drawn once per viewport size instead of every frame
+  const skyCanvas = document.createElement("canvas");
+  skyCanvas.setAttribute("aria-hidden", "true");
+  skyCanvas.style.width = "100%";
+  skyCanvas.style.height = "100%";
+  canvas.before(skyCanvas);
+  const skyContext = skyCanvas.getContext("2d");
+
   let scale = window.devicePixelRatio || 1;
   let width;
   let height;
@@ -37,8 +49,8 @@ document.addEventListener("DOMContentLoaded", function () {
   let starImage = null;
   let starRenderedAt = 0;
   const nebula = window.createNebula();
-  let nebulaImage = null;
   let nebulaTimer = null;
+  let lastFrameAt = -Infinity;
 
   function pickStarColor() {
     let r = Math.random();
@@ -53,7 +65,7 @@ document.addEventListener("DOMContentLoaded", function () {
     resize();
     // The backdrop is cheap (~60 ms): build it before the first frame so it shows immediately
     buildNebula();
-    step();
+    requestAnimationFrame(step);
 
     // The star surface is heavier: build it after the first frame so the page paints right away
     setTimeout(() => starRenderer.generate(), 50);
@@ -149,26 +161,33 @@ document.addEventListener("DOMContentLoaded", function () {
     stars.forEach(placeStar);
 
     // Rebuild the backdrop for the new size once resizing settles
-    if (nebulaImage) {
-      clearTimeout(nebulaTimer);
-      nebulaTimer = setTimeout(buildNebula, 250);
-    }
+    // (meanwhile the old one is stretched to fit by CSS)
+    clearTimeout(nebulaTimer);
+    nebulaTimer = setTimeout(buildNebula, 250);
   }
 
   function buildNebula() {
-    nebulaImage = nebula.build(width, height, scale);
+    const image = nebula.build(width, height, scale);
+    skyCanvas.width = image.width;
+    skyCanvas.height = image.height;
+    skyContext.drawImage(image, 0, 0);
   }
 
-  function step() {
-    context.clearRect(0, 0, width, height);
-
-    update();
-    render(performance.now());
-
+  function step(now) {
     requestAnimationFrame(step);
+
+    // Skip vsyncs until a frame is due: untouched frames cost nothing to composite
+    const elapsed = now - lastFrameAt;
+    if (elapsed < FRAME_MS - 2) return;
+    lastFrameAt = now;
+
+    context.clearRect(0, 0, width, height);
+    // Motion was tuned per 60 Hz frame: scale it by the real elapsed time
+    update(Math.min(4, elapsed / (1000 / 60)));
+    render(now);
   }
 
-  function update() {
+  function update(k) {
     velocity.tx *= 0.96;
     velocity.ty *= 0.96;
 
@@ -176,12 +195,12 @@ document.addEventListener("DOMContentLoaded", function () {
     velocity.y += (velocity.ty - velocity.y) * 0.8;
 
     stars.forEach((star) => {
-      star.x += velocity.x * star.z;
-      star.y += velocity.y * star.z;
+      star.x += velocity.x * star.z * k;
+      star.y += velocity.y * star.z * k;
 
-      star.x += (star.x - width / 2) * velocity.z * star.z;
-      star.y += (star.y - height / 2) * velocity.z * star.z;
-      star.z += velocity.z;
+      star.x += (star.x - width / 2) * velocity.z * star.z * k;
+      star.y += (star.y - height / 2) * velocity.z * star.z * k;
+      star.z += velocity.z * k;
 
       if (
         star.x < -OVERFLOW_THRESHOLD ||
@@ -242,11 +261,6 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 
   function render(now) {
-    if (nebulaImage) {
-      context.globalAlpha = 1;
-      context.drawImage(nebulaImage, 0, 0, width, height);
-    }
-
     context.globalAlpha = 1;
     stars.forEach((star) => renderStar(star, now));
     context.globalAlpha = 1;
