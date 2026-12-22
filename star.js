@@ -8,8 +8,11 @@
 // 1D noise at several rates), like a star seen through the air at night.
 
 (function () {
+  // Full-detail surface texture, and a quick low-res preview used until it is ready
   const TEX_W = 768;
   const TEX_H = 384;
+  const PREVIEW_W = 256;
+  const PREVIEW_H = 128;
   const TWO_PI = Math.PI * 2;
 
   // ---------- deterministic noise ----------
@@ -95,31 +98,41 @@
     return smoothstep(0.02, 0.32, p) * detail;
   }
 
-  function generateSurface(seed) {
-    const n = TEX_W * TEX_H;
-    const granA = new Float32Array(n);
-    const granB = new Float32Array(n);
-    const patchA = new Float32Array(n);
-    const patchB = new Float32Array(n);
+  // Builds the surface texture row by row. Each call to the returned step()
+  // works until the deadline (ms timestamp) and returns the surface when done.
+  function surfaceBuilder(seed, w, h) {
+    const n = w * h;
+    const surface = {
+      w,
+      h,
+      granA: new Float32Array(n),
+      granB: new Float32Array(n),
+      patchA: new Float32Array(n),
+      patchB: new Float32Array(n),
+    };
     const F = 26; // granulation frequency
+    let ty = 0;
 
-    for (let ty = 0; ty < TEX_H; ty++) {
-      const lat = (0.5 - (ty + 0.5) / TEX_H) * Math.PI;
-      const cl = Math.cos(lat), sl = Math.sin(lat);
+    return function step(deadline) {
+      while (ty < h) {
+        const lat = (0.5 - (ty + 0.5) / h) * Math.PI;
+        const cl = Math.cos(lat), sl = Math.sin(lat);
 
-      for (let tx = 0; tx < TEX_W; tx++) {
-        const lon = ((tx + 0.5) / TEX_W) * TWO_PI - Math.PI;
-        const px = cl * Math.sin(lon), py = sl, pz = cl * Math.cos(lon);
-        const i = ty * TEX_W + tx;
+        for (let tx = 0; tx < w; tx++) {
+          const lon = ((tx + 0.5) / w) * TWO_PI - Math.PI;
+          const px = cl * Math.sin(lon), py = sl, pz = cl * Math.cos(lon);
+          const i = ty * w + tx;
 
-        granA[i] = granule(px * F, py * F, pz * F, seed + 101);
-        granB[i] = granule(px * F + 0.5, py * F + 0.31, pz * F + 0.77, seed + 202);
-        patchA[i] = patchField(px, py, pz, seed + 301);
-        patchB[i] = patchField(px, py, pz, seed + 401);
+          surface.granA[i] = granule(px * F, py * F, pz * F, seed + 101);
+          surface.granB[i] = granule(px * F + 0.5, py * F + 0.31, pz * F + 0.77, seed + 202);
+          surface.patchA[i] = patchField(px, py, pz, seed + 301);
+          surface.patchB[i] = patchField(px, py, pz, seed + 401);
+        }
+        ty++;
+        if (performance.now() > deadline) break;
       }
-    }
-
-    return { granA, granB, patchA, patchB };
+      return ty >= h ? surface : null;
+    };
   }
 
   // ---------- corona sprite ----------
@@ -137,16 +150,32 @@
     const c = size / 2;
     const unit = c / CORONA_EXTENT;
 
+    // The rays vary mostly with angle and only slowly with radius, so sample the
+    // noise on a small polar table and interpolate (~10x cheaper than per pixel)
+    const A = 720, R = 24;
+    const rayTable = new Float32Array(A * R);
+    for (let ai = 0; ai < A; ai++) {
+      const a = (ai / A) * TWO_PI;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      for (let ri = 0; ri < R; ri++) {
+        const rr = 1 + (ri / (R - 1)) * (CORONA_EXTENT - 1);
+        rayTable[ai * R + ri] = fbm(ca * 9, sa * 9, rr * 0.6, 4, 0.55, seed + 71);
+      }
+    }
+
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const dx = (x + 0.5 - c) / unit;
         const dy = (y + 0.5 - c) / unit;
         const rr = Math.max(1, Math.hypot(dx, dy));
-        const a = Math.atan2(dy, dx);
-        const ca = Math.cos(a), sa = Math.sin(a);
-
         // Many short, soft rays: angular noise barely changing with radius
-        const rays = fbm(ca * 9, sa * 9, rr * 0.6, 4, 0.55, seed + 71);
+        const fa = (((Math.atan2(dy, dx) + TWO_PI) % TWO_PI) / TWO_PI) * A;
+        const fr = Math.min(R - 1, ((rr - 1) / (CORONA_EXTENT - 1)) * (R - 1));
+        const a0 = (fa | 0) % A, a1 = (a0 + 1) % A, r0 = fr | 0, r1 = Math.min(R - 1, r0 + 1);
+        const wa = fa - a0, wr = fr - r0;
+        const rays =
+          (rayTable[a0 * R + r0] * (1 - wr) + rayTable[a0 * R + r1] * wr) * (1 - wa) +
+          (rayTable[a1 * R + r0] * (1 - wr) + rayTable[a1 * R + r1] * wr) * wa;
         const rayI = Math.max(0, 0.35 + 1.1 * rays);
 
         const halo = Math.exp(-(rr - 1) / 0.18) * 0.5; // soft glow hugging the limb
@@ -196,7 +225,6 @@
     let image = null;
     let surface = null;
     let corona = null;
-    let readyAt = 0;
 
     const LUT_SIZE = 4096;
     const LUT_MAX = 4;
@@ -241,10 +269,21 @@
       return flicker(timeSec) * (1 + 0.7 * breath(timeSec));
     }
 
+    // Ready for the very first frame: corona + low-res surface (~50 ms together).
+    // The full-detail surface is then built in small slices between frames and
+    // swapped in when complete; it is the same pattern, only sharper.
     function generate() {
-      surface = generateSurface(opts.seed);
       corona = generateCorona(opts.seed, opts.glow.map((v) => v / 255));
-      readyAt = performance.now();
+      surface = surfaceBuilder(opts.seed, PREVIEW_W, PREVIEW_H)(Infinity);
+
+      const build = surfaceBuilder(opts.seed, TEX_W, TEX_H);
+      const idle = window.requestIdleCallback || ((cb) => setTimeout(() => cb({ timeRemaining: () => 8 }), 16));
+      const work = (deadline) => {
+        const full = build(performance.now() + Math.max(4, Math.min(10, deadline.timeRemaining())));
+        if (full) surface = full;
+        else idle(work);
+      };
+      idle(work);
     }
 
     function renderDisk(radiusPx, timeSec) {
@@ -268,7 +307,7 @@
       const gMix = 0.5 + 0.5 * Math.sin(timeSec * opts.boil);
       const pMix = 0.5 + 0.5 * Math.sin(timeSec * opts.drift);
 
-      const { granA, granB, patchA, patchB } = surface;
+      const { w: TW, h: TH, granA, granB, patchA, patchB } = surface;
       const [cr, cg, cb] = opts.color;
       const [pr, pg, pb] = opts.patchColor;
       const [ur, ug, ub] = opts.limb;
@@ -276,8 +315,8 @@
       const pd = opts.patchDarken;
       const B = opts.brightness * (1 + 0.5 * (flicker(timeSec) - 1)) * (1 + 0.3 * breath(timeSec));
       const invR = 1 / radiusPx;
-      const lonScale = TEX_W / TWO_PI;
-      const latScale = TEX_H / Math.PI;
+      const lonScale = TW / TWO_PI;
+      const latScale = TH / Math.PI;
 
       for (let py = 0; py < size; py++) {
         const vy = -(py + 0.5 - c) * invR;
@@ -298,15 +337,15 @@
 
           let fx = (Math.atan2(bx, bz) + Math.PI) * lonScale - 0.5;
           let fy = (Math.PI / 2 - Math.asin(by < -1 ? -1 : by > 1 ? 1 : by)) * latScale - 0.5;
-          if (fx < 0) fx += TEX_W;
+          if (fx < 0) fx += TW;
           if (fy < 0) fy = 0;
-          if (fy > TEX_H - 1) fy = TEX_H - 1;
+          if (fy > TH - 1) fy = TH - 1;
           const x0 = fx | 0, y0 = fy | 0;
           const ax = fx - x0, ay = fy - y0;
-          const x1 = x0 + 1 >= TEX_W ? 0 : x0 + 1;
-          const y1 = y0 + 1 >= TEX_H ? TEX_H - 1 : y0 + 1;
-          const i00 = y0 * TEX_W + x0, i10 = y0 * TEX_W + x1;
-          const i01 = y1 * TEX_W + x0, i11 = y1 * TEX_W + x1;
+          const x1 = x0 + 1 >= TW ? 0 : x0 + 1;
+          const y1 = y0 + 1 >= TH ? TH - 1 : y0 + 1;
+          const i00 = y0 * TW + x0, i10 = y0 * TW + x1;
+          const i01 = y1 * TW + x0, i11 = y1 * TW + x1;
           const w00 = (1 - ax) * (1 - ay), w10 = ax * (1 - ay), w01 = (1 - ax) * ay, w11 = ax * ay;
           const sample = (a) => a[i00] * w00 + a[i10] * w10 + a[i01] * w01 + a[i11] * w11;
 
@@ -390,9 +429,6 @@
       breath,
       get ready() {
         return surface !== null;
-      },
-      get readyAt() {
-        return readyAt;
       },
     };
   }
