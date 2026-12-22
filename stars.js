@@ -45,9 +45,27 @@ document.addEventListener("DOMContentLoaded", function () {
   let stars = [];
   let cytapeuta = { x: 0, y: 0, radius: 0 };
   let velocity = { x: 0, y: 0, tx: 0, ty: 0, z: 0.0005 };
-  const starRenderer = window.createStar();
+
+  // Cytapeuta: drawn with WebGL2 on its own small canvas over the star. If WebGL2
+  // is unavailable, the 2D renderer (star.js) is loaded instead, only then.
+  const starCanvas = document.createElement("canvas");
+  starCanvas.setAttribute("aria-hidden", "true");
+  Object.assign(starCanvas.style, { right: "auto", bottom: "auto", pointerEvents: "none" });
+  canvas.after(starCanvas);
+  const starGL = window.createStarGL ? window.createStarGL(starCanvas) : null;
+  let starRenderer = null;
   let starImage = null;
   let starRenderedAt = 0;
+  if (!starGL) {
+    starCanvas.remove();
+    const script = document.createElement("script");
+    script.src = "./star.js";
+    script.onload = () => {
+      starRenderer = window.createStar();
+      starRenderer.generate();
+    };
+    document.head.appendChild(script);
+  }
   const nebula = window.createNebula();
   let nebulaTimer = null;
   let lastFrameAt = -Infinity;
@@ -63,10 +81,8 @@ document.addEventListener("DOMContentLoaded", function () {
   function init() {
     generate();
     resize();
-    // Build the backdrop (~60 ms) and the star's first version (~50 ms) before the
-    // first frame so everything is visible from the start; the star refines itself later
+    // Build the backdrop (~60 ms) before the first frame so it is visible from the start
     buildNebula();
-    starRenderer.generate();
     requestAnimationFrame(step);
 
     window.addEventListener("resize", resize);
@@ -156,6 +172,7 @@ document.addEventListener("DOMContentLoaded", function () {
     cytapeuta.x = width * 0.18;
     cytapeuta.y = height * 0.8;
     cytapeuta.radius = Math.max(34, Math.min(width, height) * 0.065);
+    if (starGL) starGL.layout(cytapeuta.x, cytapeuta.y, cytapeuta.radius, scale);
 
     stars.forEach(placeStar);
 
@@ -213,7 +230,12 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 
   function drawStar(now) {
-    if (!starRenderer.ready) return;
+    if (starGL) {
+      starGL.render(now / 1000);
+      return;
+    }
+    // 2D fallback
+    if (!starRenderer || !starRenderer.ready) return;
 
     const t = now / 1000;
     const radiusPx = cytapeuta.radius * scale;
