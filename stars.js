@@ -36,6 +36,9 @@ document.addEventListener("DOMContentLoaded", function () {
   const starRenderer = window.createStar();
   let starImage = null;
   let starRenderedAt = 0;
+  const nebula = window.createNebula();
+  let nebulaImage = null;
+  let nebulaTimer = null;
 
   function pickStarColor() {
     let r = Math.random();
@@ -48,9 +51,11 @@ document.addEventListener("DOMContentLoaded", function () {
   function init() {
     generate();
     resize();
+    // The backdrop is cheap (~60 ms): build it before the first frame so it shows immediately
+    buildNebula();
     step();
 
-    // The star surface is heavy: build it after the first frame so the page paints right away
+    // The star surface is heavier: build it after the first frame so the page paints right away
     setTimeout(() => starRenderer.generate(), 50);
 
     window.addEventListener("resize", resize);
@@ -142,13 +147,23 @@ document.addEventListener("DOMContentLoaded", function () {
     cytapeuta.radius = Math.max(34, Math.min(width, height) * 0.065);
 
     stars.forEach(placeStar);
+
+    // Rebuild the backdrop for the new size once resizing settles
+    if (nebulaImage) {
+      clearTimeout(nebulaTimer);
+      nebulaTimer = setTimeout(buildNebula, 250);
+    }
+  }
+
+  function buildNebula() {
+    nebulaImage = nebula.build(width, height, scale);
   }
 
   function step() {
     context.clearRect(0, 0, width, height);
 
     update();
-    render();
+    render(performance.now());
 
     requestAnimationFrame(step);
   }
@@ -226,10 +241,13 @@ document.addEventListener("DOMContentLoaded", function () {
     context.fill();
   }
 
-  function render() {
-    const now = performance.now();
-    context.globalAlpha = 1;
+  function render(now) {
+    if (nebulaImage) {
+      context.globalAlpha = 1;
+      context.drawImage(nebulaImage, 0, 0, width, height);
+    }
 
+    context.globalAlpha = 1;
     stars.forEach((star) => renderStar(star, now));
     context.globalAlpha = 1;
     drawStar(now);
