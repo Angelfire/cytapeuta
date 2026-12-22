@@ -63,12 +63,11 @@ document.addEventListener("DOMContentLoaded", function () {
   function init() {
     generate();
     resize();
-    // The backdrop is cheap (~60 ms): build it before the first frame so it shows immediately
+    // Build the backdrop (~60 ms) and the star's first version (~50 ms) before the
+    // first frame so everything is visible from the start; the star refines itself later
     buildNebula();
+    starRenderer.generate();
     requestAnimationFrame(step);
-
-    // The star surface is heavier: build it after the first frame so the page paints right away
-    setTimeout(() => starRenderer.generate(), 50);
 
     window.addEventListener("resize", resize);
   }
@@ -217,7 +216,6 @@ document.addEventListener("DOMContentLoaded", function () {
     if (!starRenderer.ready) return;
 
     const t = now / 1000;
-    const fade = Math.min(1, (now - starRenderer.readyAt) / 1500);
     const radiusPx = cytapeuta.radius * scale;
 
     if (!starImage || now - starRenderedAt > STAR_FRAME_MS || starImage.width !== Math.ceil(radiusPx * 2) + 2) {
@@ -225,15 +223,15 @@ document.addEventListener("DOMContentLoaded", function () {
       starRenderedAt = now;
     }
 
-    starRenderer.drawHalo(context, cytapeuta.x, cytapeuta.y, cytapeuta.radius, t, fade);
+    starRenderer.drawHalo(context, cytapeuta.x, cytapeuta.y, cytapeuta.radius, t, 1);
 
     const size = starImage.width / scale;
     context.save();
-    context.globalAlpha = fade;
+    context.globalAlpha = 1;
     context.drawImage(starImage, cytapeuta.x - size / 2, cytapeuta.y - size / 2, size, size);
     context.restore();
 
-    starRenderer.drawGlare(context, cytapeuta.x, cytapeuta.y, cytapeuta.radius, t, fade);
+    starRenderer.drawGlare(context, cytapeuta.x, cytapeuta.y, cytapeuta.radius, t, 1);
   }
 
   function renderStar(star, now) {
