@@ -3,13 +3,22 @@
 // And added small changes to the styles of the stars
 
 document.addEventListener("DOMContentLoaded", function () {
-  const STAR_COLORS = ["#ffffff", "#ffe9c4", "#d4fbff"]; // White, light yellow and light blue
-  const STAR_MIN_SIZE = 1;
-  const STAR_MAX_SIZE = 5;
+  // Approximate blackbody colours by spectral class, weighted by how common
+  // they look to the naked eye (mostly white / pale yellow, few blue or orange)
+  const STAR_COLORS = [
+    ["#9bb0ff", 0.04], // O/B
+    ["#cad7ff", 0.14], // A
+    ["#f8f7ff", 0.3], // F
+    ["#fff4ea", 0.26], // G
+    ["#ffd2a1", 0.17], // K
+    ["#ffbd6f", 0.09], // M
+  ];
+  const STAR_MIN_SIZE = 0.35;
+  const STAR_MAX_SIZE = 1.9;
+  const STAR_FRAME_MS = 50;
   const STAR_MIN_SCALE = 0.3;
   const OVERFLOW_THRESHOLD = 50;
-  const STAR_COUNT = Math.max(30, (window.innerWidth + window.innerHeight) / 18);
-  const COMET_COUNT = 3;
+  const STAR_COUNT = Math.max(60, (window.innerWidth * window.innerHeight) / 2600);
 
   const canvas = document.querySelector("canvas");
   if (!canvas) {
@@ -22,15 +31,32 @@ document.addEventListener("DOMContentLoaded", function () {
   let width;
   let height;
   let stars = [];
-  let comets = [];
-  let planet = { x: 0, y: 0, radius: 0 };
+  let cytapeuta = { x: 0, y: 0, radius: 0 };
   let velocity = { x: 0, y: 0, tx: 0, ty: 0, z: 0.0005 };
+  const starRenderer = window.createStar();
+  let starImage = null;
+  let starRenderedAt = 0;
+  const nebula = window.createNebula();
+  let nebulaImage = null;
+  let nebulaTimer = null;
+
+  function pickStarColor() {
+    let r = Math.random();
+    for (const [color, weight] of STAR_COLORS) {
+      if ((r -= weight) <= 0) return color;
+    }
+    return STAR_COLORS[3][0];
+  }
 
   function init() {
     generate();
-    generateComets();
     resize();
+    // The backdrop is cheap (~60 ms): build it before the first frame so it shows immediately
+    buildNebula();
     step();
+
+    // The star surface is heavier: build it after the first frame so the page paints right away
+    setTimeout(() => starRenderer.generate(), 50);
 
     window.addEventListener("resize", resize);
   }
@@ -38,64 +64,20 @@ document.addEventListener("DOMContentLoaded", function () {
   function generate() {
     stars = [];
     for (let i = 0; i < STAR_COUNT; i++) {
+      // Brightness follows a steep power law: most stars are faint points
+      const brightness = Math.pow(Math.random(), 3.5);
       stars.push({
         x: 0,
         y: 0,
         z: STAR_MIN_SCALE + Math.random() * (1 - STAR_MIN_SCALE),
-        size: STAR_MIN_SIZE + Math.random() * (STAR_MAX_SIZE - STAR_MIN_SIZE),
-        color: STAR_COLORS[Math.floor(Math.random() * STAR_COLORS.length)],
-        alpha: 0.45 + Math.random() * 0.45,
+        size: STAR_MIN_SIZE + brightness * (STAR_MAX_SIZE - STAR_MIN_SIZE),
+        color: pickStarColor(),
+        alpha: 0.35 + brightness * 0.65,
+        glow: brightness > 0.55,
+        twinkle: 0.1 + Math.random() * 0.3,
+        twinkleSpeed: 0.001 + Math.random() * 0.004,
+        phase: Math.random() * Math.PI * 2,
       });
-    }
-  }
-
-  function createComet() {
-    const angle = (Math.random() * Math.PI * 2) - Math.PI;
-    const speed = 1.5 + Math.random() * 3.2;
-
-    return {
-      x: Math.random() * width,
-      y: Math.random() * height,
-      vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed,
-      length: 45 + Math.random() * 65,
-      alpha: 0.32 + Math.random() * 0.22,
-      thickness: 0.7 + Math.random() * 0.6,
-    };
-  }
-
-  function recycleComet(comet) {
-    const edge = Math.floor(Math.random() * 4);
-    const margin = 120;
-
-    if (edge === 0) {
-      comet.x = -margin;
-      comet.y = Math.random() * height;
-    } else if (edge === 1) {
-      comet.x = width + margin;
-      comet.y = Math.random() * height;
-    } else if (edge === 2) {
-      comet.x = Math.random() * width;
-      comet.y = -margin;
-    } else {
-      comet.x = Math.random() * width;
-      comet.y = height + margin;
-    }
-
-    const towardCenter = Math.atan2(height / 2 - comet.y, width / 2 - comet.x);
-    const direction = towardCenter + (Math.random() - 0.5) * 0.7;
-    const speed = 1.2 + Math.random() * 1.6;
-    comet.vx = Math.cos(direction) * speed;
-    comet.vy = Math.sin(direction) * speed;
-    comet.length = 45 + Math.random() * 65;
-    comet.alpha = 0.32 + Math.random() * 0.22;
-    comet.thickness = 0.7 + Math.random() * 0.6;
-  }
-
-  function generateComets() {
-    comets = [];
-    for (let i = 0; i < COMET_COUNT; i++) {
-      comets.push(createComet());
     }
   }
 
@@ -160,19 +142,28 @@ document.addEventListener("DOMContentLoaded", function () {
 
     context.setTransform(scale, 0, 0, scale, 0, 0);
 
-    planet.x = width * 0.15;
-    planet.y = height * 0.84;
-    planet.radius = Math.max(52, Math.min(width, height) * 0.08);
+    cytapeuta.x = width * 0.18;
+    cytapeuta.y = height * 0.8;
+    cytapeuta.radius = Math.max(34, Math.min(width, height) * 0.065);
 
     stars.forEach(placeStar);
-    comets.forEach((comet) => recycleComet(comet));
+
+    // Rebuild the backdrop for the new size once resizing settles
+    if (nebulaImage) {
+      clearTimeout(nebulaTimer);
+      nebulaTimer = setTimeout(buildNebula, 250);
+    }
+  }
+
+  function buildNebula() {
+    nebulaImage = nebula.build(width, height, scale);
   }
 
   function step() {
     context.clearRect(0, 0, width, height);
 
     update();
-    render();
+    render(performance.now());
 
     requestAnimationFrame(step);
   }
@@ -201,130 +192,65 @@ document.addEventListener("DOMContentLoaded", function () {
         recycleStar(star);
       }
     });
-
-    comets.forEach((comet) => {
-      comet.x += comet.vx + velocity.x * 0.18;
-      comet.y += comet.vy + velocity.y * 0.18;
-
-      if (
-        comet.x < -150 ||
-        comet.x > width + 150 ||
-        comet.y < -150 ||
-        comet.y > height + 150
-      ) {
-        recycleComet(comet);
-      }
-    });
   }
 
-  function drawPlanet() {
+  function drawStar(now) {
+    if (!starRenderer.ready) return;
+
+    const t = now / 1000;
+    const fade = Math.min(1, (now - starRenderer.readyAt) / 1500);
+    const radiusPx = cytapeuta.radius * scale;
+
+    if (!starImage || now - starRenderedAt > STAR_FRAME_MS || starImage.width !== Math.ceil(radiusPx * 2) + 2) {
+      starImage = starRenderer.renderDisk(radiusPx, t);
+      starRenderedAt = now;
+    }
+
+    starRenderer.drawHalo(context, cytapeuta.x, cytapeuta.y, cytapeuta.radius, t, fade);
+
+    const size = starImage.width / scale;
     context.save();
-    context.globalAlpha = 1;
-    context.translate(planet.x, planet.y);
-
-    const surface = context.createRadialGradient(
-      -planet.radius * 0.35,
-      -planet.radius * 0.45,
-      planet.radius * 0.08,
-      0,
-      0,
-      planet.radius * 1.15
-    );
-
-    surface.addColorStop(0, "#f2c96d");
-    surface.addColorStop(0.5, "#c9903f");
-    surface.addColorStop(0.82, "#8b592d");
-    surface.addColorStop(1, "#51311e");
-
-    context.beginPath();
-    context.arc(0, 0, planet.radius, 0, Math.PI * 2);
-    context.fillStyle = surface;
-    context.fill();
-
-    context.save();
-    context.beginPath();
-    context.arc(0, 0, planet.radius, 0, Math.PI * 2);
-    context.clip();
-
-    context.beginPath();
-    context.arc(-planet.radius * 0.3, -planet.radius * 0.12, planet.radius * 0.17, 0, Math.PI * 2);
-    context.fillStyle = "#926133";
-    context.fill();
-
-    context.beginPath();
-    context.arc(planet.radius * 0.36, planet.radius * 0.28, planet.radius * 0.12, 0, Math.PI * 2);
-    context.fillStyle = "#7b4d2a";
-    context.fill();
-
-    context.beginPath();
-    context.arc(planet.radius * 0.08, planet.radius * 0.54, planet.radius * 0.1, 0, Math.PI * 2);
-    context.fillStyle = "#704524";
-    context.fill();
-
-    context.beginPath();
-    context.arc(-planet.radius * 0.35, -planet.radius * 0.18, planet.radius * 0.1, 0, Math.PI * 2);
-    context.fillStyle = "#dfa852";
-    context.fill();
-
-    context.beginPath();
-    context.arc(planet.radius * 0.34, planet.radius * 0.22, planet.radius * 0.065, 0, Math.PI * 2);
-    context.fillStyle = "#b87738";
-    context.fill();
+    context.globalAlpha = fade;
+    context.drawImage(starImage, cytapeuta.x - size / 2, cytapeuta.y - size / 2, size, size);
     context.restore();
 
-    context.beginPath();
-    context.arc(0, 0, planet.radius, 0, Math.PI * 2);
-    context.strokeStyle = "#5c3821";
-    context.lineWidth = 1.5;
-    context.stroke();
-    context.restore();
+    starRenderer.drawGlare(context, cytapeuta.x, cytapeuta.y, cytapeuta.radius, t, fade);
   }
 
-  function renderComet(comet) {
-    const speed = Math.hypot(comet.vx, comet.vy);
-    const tailX = comet.x - (comet.vx / speed) * comet.length;
-    const tailY = comet.y - (comet.vy / speed) * comet.length;
-    const trail = context.createLinearGradient(tailX, tailY, comet.x, comet.y);
+  function renderStar(star, now) {
+    const twinkle = 1 - star.twinkle * (0.5 + 0.5 * Math.sin(now * star.twinkleSpeed + star.phase));
+    const radius = star.size * (0.6 + 0.4 * star.z);
+    const alpha = star.alpha * twinkle;
 
-    trail.addColorStop(0, "rgba(210, 227, 244, 0)");
-    trail.addColorStop(0.7, `rgba(210, 227, 244, ${comet.alpha * 0.45})`);
-    trail.addColorStop(1, `rgba(255, 255, 255, ${comet.alpha})`);
+    if (star.glow) {
+      const glowRadius = radius * 5;
+      const glow = context.createRadialGradient(star.x, star.y, 0, star.x, star.y, glowRadius);
+      glow.addColorStop(0, star.color);
+      glow.addColorStop(1, "rgba(0, 0, 0, 0)");
+      context.globalAlpha = alpha * 0.22;
+      context.fillStyle = glow;
+      context.beginPath();
+      context.arc(star.x, star.y, glowRadius, 0, Math.PI * 2);
+      context.fill();
+    }
 
+    context.globalAlpha = alpha;
+    context.fillStyle = star.color;
     context.beginPath();
-    context.moveTo(comet.x, comet.y);
-    context.lineTo(tailX, tailY);
-    context.strokeStyle = trail;
-    context.lineWidth = comet.thickness;
-    context.lineCap = "round";
-    context.stroke();
+    context.arc(star.x, star.y, radius, 0, Math.PI * 2);
+    context.fill();
   }
 
-  function renderStar(star) {
-    context.beginPath();
-    context.lineCap = "round";
-    context.lineWidth = star.size * star.z * scale;
-    context.globalAlpha = star.alpha;
-    context.strokeStyle = star.color;
+  function render(now) {
+    if (nebulaImage) {
+      context.globalAlpha = 1;
+      context.drawImage(nebulaImage, 0, 0, width, height);
+    }
 
-    context.beginPath();
-    context.moveTo(star.x, star.y);
-
-    let tailX = velocity.x * 2,
-      tailY = velocity.y * 2;
-
-    if (Math.abs(tailX) < 0.1) tailX = 0.5;
-    if (Math.abs(tailY) < 0.1) tailY = 0.5;
-
-    context.lineTo(star.x + tailX, star.y + tailY);
-    context.stroke();
-  }
-
-  function render() {
     context.globalAlpha = 1;
-
-    stars.forEach(renderStar);
-    comets.forEach(renderComet);
-    drawPlanet();
+    stars.forEach((star) => renderStar(star, now));
+    context.globalAlpha = 1;
+    drawStar(now);
   }
 
   init();
